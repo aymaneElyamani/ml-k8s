@@ -56,7 +56,7 @@ jobs:
         run: |
           kubectl --context=minikube set image `
             deployment/bc-api `
-            “api=bc-api:$env:COMMIT_SHA”
+            "api=bc-api:$env:COMMIT_SHA"
 
       - name: Attendre la fin du rolling update
         run: |
