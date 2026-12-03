@@ -6,28 +6,78 @@ on:
     types: [completed]
     branches: [main]
 
+permissions:
+  contents: read
+
+# Éviter deux déploiements simultanés sur le PC du TP
+concurrency:
+  group: cd-pc-tp
+  cancel-in-progress: false
+
 jobs:
   deploy:
-    if: github.event.workflow_run.conclusion == 'success'
-    runs-on: self-hosted
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        shell: powershell
+
+    env:
+      COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Récupérer le commit validé par la CI
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Vérifier le cluster du TP
+        run: |
+          kubectl --context=minikube get deployment/bc-api
 
       - name: Construire et charger l'image de l'API
         run: |
-          docker build -t bc-api:${{ github.sha }} app/api
-          minikube image load bc-api:${{ github.sha }}
+          docker build `
+            -t "bc-api:$env:COMMIT_SHA" `
+            --build-arg "APP_VERSION=$env:COMMIT_SHA" `
+            app/api
 
-      - name: Rolling update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          minikube image load "bc-api:$env:COMMIT_SHA"
+
+      - name: Mettre à jour l'image
         id: update
         run: |
-          kubectl set image deployment/bc-api bc-api=bc-api:${{ github.sha }}
-          kubectl rollout status deployment/bc-api --timeout=180s
+          kubectl --context=minikube set image `
+            deployment/bc-api `
+            "bc-api=bc-api:$env:COMMIT_SHA"
+
+      - name: Attendre la fin du rolling update
+        run: |
+          kubectl --context=minikube rollout status `
+            deployment/bc-api `
+            --timeout=180s
 
       - name: Test de fumée via l'Ingress
-        run: curl.exe -f http://bc.local/api/info
+        run: |
+          curl.exe --fail --show-error `
+            --connect-timeout 5 `
+            --max-time 15 `
+            http://bc.local/api/info
 
       - name: Rollback si échec
-        if: failure() && steps.update.outcome != 'skipped'
-        run: kubectl rollout undo deployment/bc-api
+        if: failure() && steps.update.outcome == 'success'
+        run: |
+          kubectl --context=minikube rollout undo deployment/bc-api
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          kubectl --context=minikube rollout status `
+            deployment/bc-api `
+            --timeout=180s
