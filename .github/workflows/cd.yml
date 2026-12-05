@@ -36,8 +36,16 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      - name: Vérifier le cluster du TP
+      - name: Démarrer et vérifier le cluster du TP
         run: |
+          minikube start --profile=minikube
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          kubectl --context=minikube cluster-info
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           kubectl --context=minikube get deployment/bc-api
 
       - name: Construire et charger l'image de l'API
