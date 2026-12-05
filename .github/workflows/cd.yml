@@ -20,12 +20,12 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push'
 
-    runs-on: [self-hosted, macOS]
+    runs-on: [self-hosted, windows]
     timeout-minutes: 20
 
     defaults:
       run:
-        shell: bash
+        shell: powershell
 
     env:
       COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -39,7 +39,10 @@ jobs:
       - name: Démarrer et vérifier le cluster du TP
         run: |
           minikube start --profile=minikube
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           kubectl --context=minikube get deployment/bc-api
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Appliquer les Secrets requis
         env:
@@ -47,106 +50,117 @@ jobs:
           MINIO_SECRET_KEY: ${{ secrets.MINIO_SECRET_KEY }}
           API_KEY: ${{ secrets.API_KEY }}
         run: |
-          : "${MINIO_ACCESS_KEY:?Secret MINIO_ACCESS_KEY manquant}"
-          : "${MINIO_SECRET_KEY:?Secret MINIO_SECRET_KEY manquant}"
-          : "${API_KEY:?Secret API_KEY manquant}"
+          if ([string]::IsNullOrWhiteSpace($env:MINIO_ACCESS_KEY)) {
+            throw "Secret MINIO_ACCESS_KEY manquant"
+          }
+          if ([string]::IsNullOrWhiteSpace($env:MINIO_SECRET_KEY)) {
+            throw "Secret MINIO_SECRET_KEY manquant"
+          }
+          if ([string]::IsNullOrWhiteSpace($env:API_KEY)) {
+            throw "Secret API_KEY manquant"
+          }
 
-          kubectl --context=minikube create secret generic minio-secret \
-            --from-literal=MINIO_ACCESS_KEY="$MINIO_ACCESS_KEY" \
-            --from-literal=MINIO_SECRET_KEY="$MINIO_SECRET_KEY" \
-            --dry-run=client -o yaml |
-            kubectl --context=minikube apply -f -
+          kubectl --context=minikube create secret generic minio-secret --from-literal="MINIO_ACCESS_KEY=$env:MINIO_ACCESS_KEY" --from-literal="MINIO_SECRET_KEY=$env:MINIO_SECRET_KEY" --dry-run=client -o yaml | kubectl --context=minikube apply -f -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          kubectl --context=minikube create secret generic api-secret \
-            --from-literal=API_KEY="$API_KEY" \
-            --dry-run=client -o yaml |
-            kubectl --context=minikube apply -f -
+          kubectl --context=minikube create secret generic api-secret --from-literal="API_KEY=$env:API_KEY" --dry-run=client -o yaml | kubectl --context=minikube apply -f -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Déployer MinIO avec stockage persistant
         run: |
-          if kubectl --context=minikube get pvc/minio-data >/dev/null 2>&1; then
-            echo "MINIO_PVC_WAS_PRESENT=true" >> "$GITHUB_ENV"
-          else
-            echo "MINIO_PVC_WAS_PRESENT=false" >> "$GITHUB_ENV"
-          fi
+          kubectl --context=minikube get pvc/minio-data *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Add-Content -Path $env:GITHUB_ENV -Value "MINIO_PVC_WAS_PRESENT=true"
+          }
+          else {
+            Add-Content -Path $env:GITHUB_ENV -Value "MINIO_PVC_WAS_PRESENT=false"
+          }
 
-          kubectl --context=minikube apply \
-            -f k8s/02-configmaps.yaml \
+          kubectl --context=minikube apply `
+            -f k8s/02-configmaps.yaml `
             -f k8s/03-minio.yaml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           kubectl --context=minikube rollout status deployment/minio --timeout=300s
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Restaurer les modèles dans MinIO
         run: |
-          training_succeeded="$(kubectl --context=minikube get job/bc-train-v1 \
-            -o jsonpath='{.status.succeeded}' 2>/dev/null || true)"
+          $trainingSucceeded = kubectl --context=minikube get job/bc-train-v1 -o jsonpath='{.status.succeeded}' 2>$null
+          if ($LASTEXITCODE -ne 0) { $trainingSucceeded = "" }
 
-          if [[ "$MINIO_PVC_WAS_PRESENT" == "true" && "$training_succeeded" == "1" ]]; then
-            echo "Le Job bc-train-v1 a déjà réussi; les modèles sont conservés dans le PVC."
+          if ($env:MINIO_PVC_WAS_PRESENT -eq "true" -and "$trainingSucceeded" -eq "1") {
+            Write-Output "Le Job bc-train-v1 a déjà réussi; les modèles sont conservés dans le PVC."
             exit 0
-          fi
+          }
 
           docker build -t bc-trainer:1.0 app/trainer
-          minikube image load bc-trainer:1.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          kubectl --context=minikube delete job bc-train-v1 \
-            --ignore-not-found=true \
-            --wait=true
+          minikube image load bc-trainer:1.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          kubectl --context=minikube delete job bc-train-v1 --ignore-not-found=true --wait=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           kubectl --context=minikube apply -f k8s/04-train-job-v1.yaml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          kubectl --context=minikube wait \
-            --for=condition=complete \
-            job/bc-train-v1 \
-            --timeout=600s
+          kubectl --context=minikube wait --for=condition=complete job/bc-train-v1 --timeout=600s
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Construire et charger l'image de l'API
         run: |
-          docker build \
-            -t "bc-api:$COMMIT_SHA" \
-            --build-arg "APP_VERSION=$COMMIT_SHA" \
+          docker build `
+            -t "bc-api:$env:COMMIT_SHA" `
+            --build-arg "APP_VERSION=$env:COMMIT_SHA" `
             app/api
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          minikube image load "bc-api:$COMMIT_SHA"
+          minikube image load "bc-api:$env:COMMIT_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Mettre à jour l'image
         id: update
         run: |
-          kubectl --context=minikube set image \
-            deployment/bc-api \
-            "api=bc-api:$COMMIT_SHA"
+          kubectl --context=minikube set image deployment/bc-api "api=bc-api:$env:COMMIT_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Attendre la fin du rolling update
         run: |
           kubectl --context=minikube rollout status deployment/bc-api --timeout=300s
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test de fumée via l'Ingress
         run: |
-          if curl --silent --fail --connect-timeout 2 --max-time 5 http://bc.local/api/info; then
+          curl.exe --silent --fail --show-error --connect-timeout 2 --max-time 5 http://bc.local/api/info 2>$null
+          if ($LASTEXITCODE -eq 0) {
             exit 0
-          fi
+          }
 
-          kubectl --context=minikube -n ingress-nginx port-forward \
-            svc/ingress-nginx-controller 18080:80 \
-            > /tmp/bc-ingress-port-forward.log 2>&1 &
+          $stdoutLog = Join-Path $env:TEMP "bc-ingress-port-forward.out.log"
+          $stderrLog = Join-Path $env:TEMP "bc-ingress-port-forward.err.log"
+          $portForward = Start-Process -FilePath kubectl -ArgumentList @(
+            "--context=minikube", "-n", "ingress-nginx", "port-forward",
+            "svc/ingress-nginx-controller", "18080:80"
+          ) -NoNewWindow -PassThru -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
 
-          PORT_FORWARD_PID=$!
-          trap 'kill "$PORT_FORWARD_PID" 2>/dev/null || true' EXIT
-
-          curl --fail --show-error \
-            --retry 15 \
-            --retry-delay 2 \
-            --retry-connrefused \
-            --connect-timeout 2 \
-            --max-time 10 \
-            -H "Host: bc.local" \
-            http://127.0.0.1:18080/api/info
+          try {
+            Start-Sleep -Seconds 2
+            curl.exe --fail --show-error --retry 15 --retry-delay 2 --retry-connrefused --connect-timeout 2 --max-time 10 -H "Host: bc.local" http://127.0.0.1:18080/api/info
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          finally {
+            if (Get-Process -Id $portForward.Id -ErrorAction SilentlyContinue) {
+              Stop-Process -Id $portForward.Id -Force
+            }
+          }
 
       - name: Rollback si échec
         if: failure() && steps.update.outcome == 'success'
         run: |
           kubectl --context=minikube rollout undo deployment/bc-api
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          kubectl --context=minikube rollout status \
-            deployment/bc-api \
-            --timeout=300s
+          kubectl --context=minikube rollout status deployment/bc-api --timeout=300s
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
