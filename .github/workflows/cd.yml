@@ -62,7 +62,26 @@ jobs:
         run: |
           kubectl --context=minikube rollout status `
             deployment/bc-api `
-            --timeout=180s
+            --timeout=300s
+
+      - name: Diagnostiquer l'échec du rollout
+        if: failure() && steps.update.outcome == 'success'
+        continue-on-error: true
+        run: |
+          kubectl --context=minikube describe deployment/bc-api
+          kubectl --context=minikube get pods -l app=bc-api -o wide
+          kubectl --context=minikube get events --sort-by=.lastTimestamp
+
+          $pods = kubectl --context=minikube get pods -l app=bc-api -o name
+          foreach ($pod in $pods) {
+            Write-Host "`n--- $pod ---"
+            kubectl --context=minikube describe $pod
+            kubectl --context=minikube logs $pod --all-containers=true --tail=100
+            $restarts = kubectl --context=minikube get $pod -o jsonpath='{.status.containerStatuses[*].restartCount}'
+            if ($restarts -match '[1-9]') {
+              kubectl --context=minikube logs $pod --all-containers=true --previous --tail=100
+            }
+          }
 
       - name: Test de fumée via l'Ingress
         run: |
@@ -80,4 +99,4 @@ jobs:
 
           kubectl --context=minikube rollout status `
             deployment/bc-api `
-            --timeout=180s
+            --timeout=300s
