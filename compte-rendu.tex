@@ -1,0 +1,350 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{float}
+\geometry{margin=2cm}
+\hypersetup{colorlinks=true,urlcolor=blue,linkcolor=blue}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,
+        backgroundcolor=\color{gray!5},columns=fullflexible}
+
+\newcommand{\capture}[2]{%
+  \begin{figure}[H]\centering
+  \IfFileExists{captures/#1}{\includegraphics[width=.92\textwidth]{captures/#1}}%
+  {\fbox{\begin{minipage}{.88\textwidth}\centerspace Ajouter la capture dans \texttt{captures/#1}\end{minipage}}}
+  \caption{#2}
+  \end{figure}
+}
+\newcommand{\centerspace}{\centering}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+
+\begin{document}
+\begin{titlepage}
+\thispagestyle{empty}
+\centering
+
+\vspace*{1.2cm}
+{\color{blue!65!black}\rule{\textwidth}{2pt}}
+
+\vspace{1.8cm}
+{\large\bfseries\color{blue!65!black} COMPTE RENDU DE TRAVAUX PRATIQUES}
+
+\vspace{1.6cm}
+{\Huge\bfseries Compte rendu}
+
+\vspace{0.6cm}
+{\LARGE TP Kubernetes}
+
+\vspace{0.3cm}
+{\Large Stack ML -- Breast Cancer}
+
+\vspace{0.25cm}
+{\large Parties A et B}
+
+\vspace{1.2cm}
+{\color{blue!65!black}\rule{0.45\textwidth}{1pt}}
+
+\vspace{1.6cm}
+\begin{tabularx}{0.78\textwidth}{>{\bfseries}l X}
+Étudiant : & Aymane El yamani \\[0.8cm]
+Professeur : & Mohamed Ameksa \\
+\end{tabularx}
+
+\vfill
+{\large \today}
+
+\vspace{0.8cm}
+{\color{blue!65!black}\rule{\textwidth}{2pt}}
+\end{titlepage}
+\setcounter{page}{2}
+
+\begin{abstract}
+Ce compte rendu décrit le déploiement de l'application Breast Cancer sur Kubernetes :
+images Docker, ConfigMaps, Secrets, MinIO, Redis, API FastAPI, frontend Streamlit,
+Ingress, sondes, ressources, HPA, mise à jour progressive et rollback.
+\end{abstract}
+\tableofcontents
+\newpage
+
+\section{Environnement et architecture}
+\begin{itemize}
+\item Cluster : Minikube avec le pilote Docker.
+\item Registre local : chargement des images avec \texttt{minikube image load}.
+\item Traitement : API FastAPI sur le port 8000.
+\item Interface : Streamlit sur le port 8501.
+\item Stockage des modèles : MinIO sur le port 9000.
+\item Cache : Redis sur le port 6379.
+\item Accès externe : Ingress NGINX sur \texttt{bc.local}.
+\end{itemize}
+
+\section{Partie A -- Stack ML}
+
+\subsection*{Q1. Chargement des images dans Minikube}
+Docker Desktop et Minikube peuvent utiliser des environnements Docker distincts.
+\texttt{minikube image load bc-api:1.0} importe l'image dans l'environnement
+Minikube. Avec \texttt{imagePullPolicy: Always}, Kubernetes tenterait aussi de
+télécharger l'image depuis un registre distant.
+
+\subsection*{Q2. Images bc-api:1.0 et bc-api:2.0}
+Le code est identique ; seule la variable de build \texttt{APP\_VERSION} change.
+
+\subsection*{Q3. Pod Running et capacité de prédire}
+\texttt{Running} signifie que le conteneur tourne. Avant MinIO, l'API ne peut pas
+charger les modèles et n'est pas capable de prédire.
+
+\subsection*{Q4. Suppression d'un Pod direct}
+Un Pod sans contrôleur n'est pas recréé après suppression. Un Deployment utilise
+un ReplicaSet pour maintenir le nombre demandé de répliques.
+
+\subsection*{Q5. Secret et chiffrement}
+Un Secret encode ses valeurs en Base64 : ce n'est pas un chiffrement robuste.
+Il faut limiter les accès RBAC, activer le chiffrement etcd et ne pas publier
+les secrets sur Git.
+
+\subsection*{Q6. REDIS\_PORT entre guillemets}
+Les valeurs \texttt{data} d'une ConfigMap sont des chaînes. Les guillemets
+garantissent une lecture correcte.
+
+\subsection*{Q7. Mapping des variables MinIO}
+MinIO attend \texttt{MINIO\_ROOT\_USER} et \texttt{MINIO\_ROOT\_PASSWORD}, tandis
+que le Secret expose \texttt{MINIO\_ACCESS\_KEY} et \texttt{MINIO\_SECRET\_KEY}.
+La correspondance se fait avec \texttt{secretKeyRef}.
+
+\subsection*{Q8. Suppression de MinIO}
+Avec \texttt{emptyDir}, les données disparaissent avec le Pod. Un PersistentVolumeClaim
+serait nécessaire pour conserver les modèles.
+
+\subsection*{Q9. Métriques de l'entraînement v1}
+\begin{tabularx}{\linewidth}{>{\bfseries}lX}
+Accuracy & Part des prédictions correctes. \\
+F1 & Moyenne harmonique précision/rappel. \\
+R² & Variance de la cible expliquée par le modèle. \\
+MAE & Erreur absolue moyenne. \\
+\end{tabularx}
+
+Résultat linear observé :
+\begin{lstlisting}
+classifieur linear : {'accuracy': 0.9825, 'f1': 0.9861}
+regresseur linear : {'r2': 0.9952, 'mae': 15.37}
+\end{lstlisting}
+
+\subsection*{Q10. Job ou Deployment}
+Un Job convient à une tâche ponctuelle qui doit se terminer. \texttt{restartPolicy:
+Always} est incompatible avec la logique de Job. Réappliquer le même Job ne crée
+pas une nouvelle exécution ; il faut le supprimer puis l'appliquer à nouveau.
+
+\subsection*{Q11. Nom Redis utilisé par l'API}
+L'API utilise le Service DNS \texttt{base}, pas le Deployment \texttt{redis}.
+\texttt{REDIS\_HOST} est défini dans \texttt{ml-config}.
+
+\subsection*{Q12. Communication interne du front}
+Le frontend utilise \texttt{http://bc-api:8000}, un nom DNS interne stable.
+Cela évite le passage par l'Ingress et les contraintes d'un domaine externe.
+
+\subsection*{Q13. Routage de l'Ingress}
+Le chemin \texttt{/api} est plus spécifique que \texttt{/}. Une requête
+\texttt{/api/info} est donc envoyée au Service \texttt{bc-api}; les autres
+requêtes vont vers \texttt{bc-front}.
+
+\capture{interface-prediction.png}{Interface Streamlit avec une classification et une régression}
+\capture{etat-partie-A.png}{Ressources Kubernetes en fin de partie A}
+
+\section{Partie B -- Fiabilité, montée en charge et mises à jour}
+
+\subsection*{Q14. Trois sondes de l'API}
+\begin{tabularx}{\linewidth}{>{\bfseries}lXX}
+Sonde & Question & Échec \\
+startup & \texttt{GET /health} répond-il ? & Après 30 échecs à 2 s, redémarrage. \\
+liveness & Le processus est-il vivant ? & Après 3 échecs à 10 s, redémarrage. \\
+readiness & Le Pod peut-il recevoir du trafic ? & Après 2 échecs à 5 s, retrait des Endpoints. \\
+\end{tabularx}
+
+\subsection*{Q15. Expérience Redis}
+Les API ne redémarrent pas : elles deviennent non prêtes et sont retirées du trafic.
+Une liveness basée sur \texttt{/ready} redémarrerait inutilement les API à cause
+d'une dépendance Redis indisponible.
+
+\subsection*{Q16. Délai de redémarrage}
+La liveness est vérifiée toutes les 10 s avec 3 échecs : environ 20 à 30 s
+entre la première détection de panne et le redémarrage.
+
+\subsection*{Q17. startupProbe du frontend}
+Streamlit peut prendre plus de temps à démarrer. La startupProbe laisse
+24 périodes de 5 s, soit environ 120 s. Sans elle, la liveness pourrait
+redémarrer prématurément Streamlit.
+
+\subsection*{Q18. Mise à jour à chaud}
+Le seuil est apparu après environ 76 s dans le volume monté. Le kubelet
+synchronise périodiquement les ConfigMaps projetés.
+\texttt{LOG\_LEVEL} est une variable d'environnement : sa valeur initiale reste
+\texttt{INFO} jusqu'à un redémarrage ou rollout.
+
+\subsection*{Q19. Montage avec subPath}
+Un montage avec \texttt{subPath} conserve une copie initiale du fichier et ne
+bénéficie pas automatiquement de la mise à jour suivante du ConfigMap.
+
+\subsection*{Q20. Changer le seuil médical}
+Passer de 0.5 à 0.05 augmente la sensibilité : plus de vrais malins sont
+détectés, mais davantage de faux positifs sont produits. Cela réduit les faux
+négatifs au prix d'examens inutiles pour des cas bénins.
+
+\subsection*{Q21. Mise à jour RollingUpdate}
+Avec \texttt{maxSurge: 1} et \texttt{maxUnavailable: 0}, Kubernetes démarre un
+nouveau Pod avant d'en arrêter un ancien. La readiness évite d'envoyer du trafic
+à un Pod pas prêt.
+
+\subsection*{Q22. Comparaison v1/v2}
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Modèle & Accuracy & F1 & R² & MAE \\
+\midrule
+v1 linear & 0.9825 & 0.9861 & 0.9952 & 15.37 \\
+v2 forest & 0.9561 & 0.9655 & 0.9981 & 7.69 \\
+\bottomrule
+\end{tabular}
+\caption{Métriques des deux versions}
+\end{table}
+Gardez v1 pour la classification et v2 pour la régression. Une solution hybride
+utiliserait le classifieur Logistic Regression de v1 et le régresseur Random Forest
+de v2.
+
+\subsection*{Q23. MODEL\_VERSION dans le template}
+Dans le template, le rollback remplace simultanément l'image et
+\texttt{MODEL\_VERSION=v1}, d'où v1 avec l'API 1.0. Dans le ConfigMap, une autre
+variable pourrait rester à v2 et charger des modèles incompatibles.
+
+\subsection*{Q24. ReplicaSets après rollback}
+Seul le ReplicaSet v1 possède des Pods actifs. Les autres ReplicaSets sont
+conservés pour l'historique des révisions et la capacité de retour arrière.
+\texttt{revisionHistoryLimit: 5} limite leur nombre.
+
+\capture{top-pods.png}{Consommation CPU et mémoire des Pods avec kubectl top pods}
+
+\capture{pods-api.png}{Pods API observés pendant la partie B}
+\capture{liveness-failed.png}{Événement Liveness probe failed pendant l'expérience B}
+\capture{hpa.png}{HPA pendant la montée en charge}
+\capture{rollout-history.png}{Historique des déploiements après le rollback}
+\capture{replicasets.png}{ReplicaSets après le rollback}
+
+\section{Commandes exécutées}
+\begin{lstlisting}[language=bash]
+# Partie A
+kubectl get deploy,svc,ingress,jobs,cm,secret
+kubectl get deploy,rs,pods -l app=bc-api
+kubectl logs deploy/bc-api
+kubectl exec deploy/bc-api -- env
+kubectl exec deploy/bc-api -- cat /etc/model-config/model-config.yaml
+
+# Experience A
+kubectl scale deployment redis --replicas=0
+kubectl get pods -l app=bc-api -w
+kubectl get endpoints bc-api
+curl.exe -i http://bc.local/api/info
+kubectl scale deployment redis --replicas=1
+
+# Experience B
+curl.exe -X POST -H "X-API-Key: k8s-tp-key" http://bc.local/api/admin/break-health
+kubectl get pods -l app=bc-api -w
+kubectl describe pod <pod-concerne>
+
+# Ressources
+kubectl top pods
+kubectl describe node minikube
+kubectl get pod <pod-api> -o jsonpath="{.status.qosClass}"
+
+# Scaling
+kubectl scale deployment bc-api --replicas=5
+kubectl apply -f k8s/06-api.yaml
+kubectl autoscale deployment bc-api --cpu-percent=50 --min=2 --max=6
+kubectl apply -f k8s/09-hpa.yaml
+kubectl get hpa bc-api -w
+
+# Entrainement v2
+kubectl apply -f k8s/11-train-job-v2.yaml
+kubectl logs job/bc-train-v2
+
+# Rolling update et rollback
+kubectl apply -f k8s/12-api-v2.yaml
+kubectl rollout status deployment/bc-api
+kubectl get rs -l app=bc-api
+kubectl rollout history deployment/bc-api
+kubectl rollout undo deployment/bc-api
+kubectl rollout status deployment/bc-api
+kubectl get rs -l app=bc-api
+\end{lstlisting}
+
+\section{Fichiers Kubernetes remis}
+Le dossier \texttt{k8s/} contient :
+\begin{lstlisting}
+00-pod-api.yaml
+01-secrets.yaml
+02-configmaps.yaml
+03-minio.yaml
+04-train-job-v1.yaml
+05-redis.yaml
+06-api.yaml
+07-front.yaml
+08-ingress.yaml
+09-hpa.yaml
+11-train-job-v2.yaml
+12-api-v2.yaml
+\end{lstlisting}
+
+\section{Intégration continue et déploiement continu (CI/CD)}
+
+Les workflows GitHub Actions automatisent la validation et la mise à jour de
+l'API. La CI est déclenchée à chaque \texttt{push} et \texttt{pull\_request}.
+Après une CI réussie sur un \texttt{push} vers \texttt{main}, la CD déploie
+automatiquement le commit validé sur le cluster Minikube du TP.
+
+\subsection{Intégration continue (CI)}
+Le workflow \texttt{ci.yml} s'exécute sur un runner Ubuntu. Il démarre Minikube,
+construit les images du trainer, de l'API et du frontend dans l'environnement
+Docker de Minikube, puis crée les Secrets Kubernetes à partir des secrets
+configurés dans GitHub. Les valeurs sensibles ne sont donc pas écrites dans le
+fichier du workflow.
+
+La stack est ensuite appliquée dans l'ordre nécessaire : configuration et
+MinIO, entraînement v1 (avec attente de la fin du Job), puis Redis, API et
+frontend. Enfin, la CI attend que le déploiement de l'API soit prêt et exécute
+un test de fumée sur \texttt{/api/info} via un port-forward.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.95\textwidth]{\detokenize{image copy 2.png}}
+\caption{Exécution réussie du workflow CI GitHub Actions}
+\end{figure}
+
+\subsection{Déploiement continu (CD)}
+Le workflow \texttt{cd.yml} ne poursuit le déploiement que si la CI du
+\texttt{push} vers \texttt{main} a réussi. Il s'exécute sur un runner Windows
+\texttt{self-hosted}, vérifie l'accès au déploiement \texttt{bc-api} dans
+Minikube, puis récupère précisément le commit validé par la CI.
+
+L'image de l'API est construite et étiquetée avec le SHA du commit, chargée dans
+Minikube, puis appliquée au Deployment. La CD attend la fin du
+\texttt{RollingUpdate} et vérifie le service via l'Ingress avec
+\texttt{http://bc.local/api/info}. Si le déploiement ou ce test échoue après
+la mise à jour de l'image, le workflow lance automatiquement
+\texttt{kubectl rollout undo} et attend la fin du rollback. Une règle de
+concurrence empêche plusieurs déploiements CD de s'exécuter simultanément.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=.95\textwidth]{\detokenize{image.png}}
+\caption{Exécution du workflow CD sur GitHub Actions}
+\end{figure}
+
+\end{document}

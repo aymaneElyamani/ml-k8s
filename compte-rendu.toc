@@ -1,0 +1,9 @@
+\babel@toc {french}{}\relax 
+\contentsline {section}{\numberline {1}Environnement et architecture}{3}{section.1}%
+\contentsline {section}{\numberline {2}Partie A -- Stack ML}{3}{section.2}%
+\contentsline {section}{\numberline {3}Partie B -- Fiabilité, montée en charge et mises à jour}{4}{section.3}%
+\contentsline {section}{\numberline {4}Commandes exécutées}{6}{section.4}%
+\contentsline {section}{\numberline {5}Fichiers Kubernetes remis}{7}{section.5}%
+\contentsline {section}{\numberline {6}Intégration continue et déploiement continu (CI/CD)}{7}{section.6}%
+\contentsline {subsection}{\numberline {6.1}Intégration continue (CI)}{7}{subsection.6.1}%
+\contentsline {subsection}{\numberline {6.2}Déploiement continu (CD)}{8}{subsection.6.2}%

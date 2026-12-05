@@ -48,6 +48,40 @@ jobs:
 
           kubectl --context=minikube get deployment/bc-api
 
+      - name: Appliquer les Secrets requis
+        env:
+          MINIO_ACCESS_KEY: ${{ secrets.MINIO_ACCESS_KEY }}
+          MINIO_SECRET_KEY: ${{ secrets.MINIO_SECRET_KEY }}
+          API_KEY: ${{ secrets.API_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:MINIO_ACCESS_KEY)) {
+            Write-Error "Secret MINIO_ACCESS_KEY manquant dans GitHub Actions"
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:MINIO_SECRET_KEY)) {
+            Write-Error "Secret MINIO_SECRET_KEY manquant dans GitHub Actions"
+            exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:API_KEY)) {
+            Write-Error "Secret API_KEY manquant dans GitHub Actions"
+            exit 1
+          }
+
+          kubectl --context=minikube create secret generic minio-secret `
+            --from-literal="MINIO_ACCESS_KEY=$env:MINIO_ACCESS_KEY" `
+            --from-literal="MINIO_SECRET_KEY=$env:MINIO_SECRET_KEY" `
+            --dry-run=client `
+            -o yaml | kubectl --context=minikube apply -f -
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          kubectl --context=minikube create secret generic api-secret `
+            --from-literal="API_KEY=$env:API_KEY" `
+            --dry-run=client `
+            -o yaml | kubectl --context=minikube apply -f -
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Construire et charger l'image de l'API
         run: |
           docker build `
