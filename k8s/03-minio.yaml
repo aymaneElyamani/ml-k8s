@@ -1,6 +1,17 @@
 # Partie 3 - MinIO : stockage objet compatible S3 (le « cloud storage » des modèles)
 # Image : MinIO a cessé de publier ses images communautaires (oct. 2025) ->
 # on utilise l'image gratuite maintenue par Chainguard.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: minio-data
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -63,7 +74,8 @@ spec:
           mountPath: /data
       volumes:
       - name: data
-        emptyDir: {}          # données perdues si le Pod est recréé (un PVC corrigerait cela : bonus)
+        persistentVolumeClaim:
+          claimName: minio-data
 ---
 apiVersion: v1
 kind: Service

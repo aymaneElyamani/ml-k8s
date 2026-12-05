@@ -36,9 +36,69 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      - name: Vérifier le cluster du TP
+      - name: Démarrer et vérifier le cluster du TP
         run: |
+          minikube start --profile=minikube
           kubectl --context=minikube get deployment/bc-api
+
+      - name: Appliquer les Secrets requis
+        env:
+          MINIO_ACCESS_KEY: ${{ secrets.MINIO_ACCESS_KEY }}
+          MINIO_SECRET_KEY: ${{ secrets.MINIO_SECRET_KEY }}
+          API_KEY: ${{ secrets.API_KEY }}
+        run: |
+          : "${MINIO_ACCESS_KEY:?Secret MINIO_ACCESS_KEY manquant}"
+          : "${MINIO_SECRET_KEY:?Secret MINIO_SECRET_KEY manquant}"
+          : "${API_KEY:?Secret API_KEY manquant}"
+
+          kubectl --context=minikube create secret generic minio-secret \
+            --from-literal=MINIO_ACCESS_KEY="$MINIO_ACCESS_KEY" \
+            --from-literal=MINIO_SECRET_KEY="$MINIO_SECRET_KEY" \
+            --dry-run=client -o yaml |
+            kubectl --context=minikube apply -f -
+
+          kubectl --context=minikube create secret generic api-secret \
+            --from-literal=API_KEY="$API_KEY" \
+            --dry-run=client -o yaml |
+            kubectl --context=minikube apply -f -
+
+      - name: Déployer MinIO avec stockage persistant
+        run: |
+          if kubectl --context=minikube get pvc/minio-data >/dev/null 2>&1; then
+            echo "MINIO_PVC_WAS_PRESENT=true" >> "$GITHUB_ENV"
+          else
+            echo "MINIO_PVC_WAS_PRESENT=false" >> "$GITHUB_ENV"
+          fi
+
+          kubectl --context=minikube apply \
+            -f k8s/02-configmaps.yaml \
+            -f k8s/03-minio.yaml
+
+          kubectl --context=minikube rollout status deployment/minio --timeout=300s
+
+      - name: Restaurer les modèles dans MinIO
+        run: |
+          training_succeeded="$(kubectl --context=minikube get job/bc-train-v1 \
+            -o jsonpath='{.status.succeeded}' 2>/dev/null || true)"
+
+          if [[ "$MINIO_PVC_WAS_PRESENT" == "true" && "$training_succeeded" == "1" ]]; then
+            echo "Le Job bc-train-v1 a déjà réussi; les modèles sont conservés dans le PVC."
+            exit 0
+          fi
+
+          docker build -t bc-trainer:1.0 app/trainer
+          minikube image load bc-trainer:1.0
+
+          kubectl --context=minikube delete job bc-train-v1 \
+            --ignore-not-found=true \
+            --wait=true
+
+          kubectl --context=minikube apply -f k8s/04-train-job-v1.yaml
+
+          kubectl --context=minikube wait \
+            --for=condition=complete \
+            job/bc-train-v1 \
+            --timeout=600s
 
       - name: Construire et charger l'image de l'API
         run: |
@@ -58,7 +118,7 @@ jobs:
 
       - name: Attendre la fin du rolling update
         run: |
-          kubectl --context=minikube rollout status deployment/bc-api --timeout=180s
+          kubectl --context=minikube rollout status deployment/bc-api --timeout=300s
 
       - name: Test de fumée via l'Ingress
         run: |
@@ -89,4 +149,4 @@ jobs:
 
           kubectl --context=minikube rollout status \
             deployment/bc-api \
-            --timeout=180s
+            --timeout=300s
