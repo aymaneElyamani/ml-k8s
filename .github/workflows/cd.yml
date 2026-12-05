@@ -20,12 +20,12 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push'
 
-    runs-on: [self-hosted, Windows]
+    runs-on: [self-hosted, macOS]
     timeout-minutes: 20
 
     defaults:
       run:
-        shell: powershell
+        shell: bash
 
     env:
       COMMIT_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -36,109 +36,57 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
 
-      - name: Démarrer et vérifier le cluster du TP
+      - name: Vérifier le cluster du TP
         run: |
-          minikube start --profile=minikube
-
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          kubectl --context=minikube cluster-info
-
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
           kubectl --context=minikube get deployment/bc-api
-
-      - name: Appliquer les Secrets requis
-        env:
-          MINIO_ACCESS_KEY: ${{ secrets.MINIO_ACCESS_KEY }}
-          MINIO_SECRET_KEY: ${{ secrets.MINIO_SECRET_KEY }}
-          API_KEY: ${{ secrets.API_KEY }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:MINIO_ACCESS_KEY)) {
-            Write-Error "Secret MINIO_ACCESS_KEY manquant dans GitHub Actions"
-            exit 1
-          }
-          if ([string]::IsNullOrWhiteSpace($env:MINIO_SECRET_KEY)) {
-            Write-Error "Secret MINIO_SECRET_KEY manquant dans GitHub Actions"
-            exit 1
-          }
-          if ([string]::IsNullOrWhiteSpace($env:API_KEY)) {
-            Write-Error "Secret API_KEY manquant dans GitHub Actions"
-            exit 1
-          }
-
-          kubectl --context=minikube create secret generic minio-secret `
-            --from-literal="MINIO_ACCESS_KEY=$env:MINIO_ACCESS_KEY" `
-            --from-literal="MINIO_SECRET_KEY=$env:MINIO_SECRET_KEY" `
-            --dry-run=client `
-            -o yaml | kubectl --context=minikube apply -f -
-
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          kubectl --context=minikube create secret generic api-secret `
-            --from-literal="API_KEY=$env:API_KEY" `
-            --dry-run=client `
-            -o yaml | kubectl --context=minikube apply -f -
-
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Construire et charger l'image de l'API
         run: |
-          docker build `
-            -t "bc-api:$env:COMMIT_SHA" `
-            --build-arg "APP_VERSION=$env:COMMIT_SHA" `
+          docker build \
+            -t "bc-api:$COMMIT_SHA" \
+            --build-arg "APP_VERSION=$COMMIT_SHA" \
             app/api
 
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          minikube image load "bc-api:$env:COMMIT_SHA"
+          minikube image load "bc-api:$COMMIT_SHA"
 
       - name: Mettre à jour l'image
         id: update
         run: |
-          kubectl --context=minikube set image `
-            deployment/bc-api `
-            "api=bc-api:$env:COMMIT_SHA"
+          kubectl --context=minikube set image \
+            deployment/bc-api \
+            "api=bc-api:$COMMIT_SHA"
 
       - name: Attendre la fin du rolling update
         run: |
-          kubectl --context=minikube rollout status `
-            deployment/bc-api `
-            --timeout=300s
-
-      - name: Diagnostiquer l'échec du rollout
-        if: failure() && steps.update.outcome == 'success'
-        continue-on-error: true
-        run: |
-          kubectl --context=minikube describe deployment/bc-api
-          kubectl --context=minikube get pods -l app=bc-api -o wide
-          kubectl --context=minikube get events --sort-by=.lastTimestamp
-
-          $pods = kubectl --context=minikube get pods -l app=bc-api -o name
-          foreach ($pod in $pods) {
-            Write-Host "`n--- $pod ---"
-            kubectl --context=minikube describe $pod
-            kubectl --context=minikube logs $pod --all-containers=true --tail=100
-            $restarts = kubectl --context=minikube get $pod -o jsonpath='{.status.containerStatuses[*].restartCount}'
-            if ($restarts -match '[1-9]') {
-              kubectl --context=minikube logs $pod --all-containers=true --previous --tail=100
-            }
-          }
+          kubectl --context=minikube rollout status deployment/bc-api --timeout=180s
 
       - name: Test de fumée via l'Ingress
         run: |
-          curl.exe --fail --show-error `
-            --connect-timeout 5 `
-            --max-time 15 `
-            http://bc.local/api/info
+          if curl --silent --fail --connect-timeout 2 --max-time 5 http://bc.local/api/info; then
+            exit 0
+          fi
+
+          kubectl --context=minikube -n ingress-nginx port-forward \
+            svc/ingress-nginx-controller 18080:80 \
+            > /tmp/bc-ingress-port-forward.log 2>&1 &
+
+          PORT_FORWARD_PID=$!
+          trap 'kill "$PORT_FORWARD_PID" 2>/dev/null || true' EXIT
+
+          curl --fail --show-error \
+            --retry 15 \
+            --retry-delay 2 \
+            --retry-connrefused \
+            --connect-timeout 2 \
+            --max-time 10 \
+            -H "Host: bc.local" \
+            http://127.0.0.1:18080/api/info
 
       - name: Rollback si échec
         if: failure() && steps.update.outcome == 'success'
         run: |
           kubectl --context=minikube rollout undo deployment/bc-api
 
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          kubectl --context=minikube rollout status `
-            deployment/bc-api `
-            --timeout=300s
+          kubectl --context=minikube rollout status \
+            deployment/bc-api \
+            --timeout=180s
